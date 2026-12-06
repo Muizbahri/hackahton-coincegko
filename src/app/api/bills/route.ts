@@ -57,6 +57,7 @@ export async function POST(
     const createdBill = await prisma.bill.create({
       data: {
         title: input.title,
+        hostName: input.hostName,
         hostWallet: input.hostWallet,
         fiatCurrency: input.fiatCurrency,
         totalFiatAmount: split.totalFiatDecimal,

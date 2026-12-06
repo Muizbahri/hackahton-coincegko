@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { Loader2 } from "lucide-react";
+import type { ParticipantStatus } from "@/types/bill";
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
   return <div className={`rounded-2xl border border-slate-200 bg-white p-5 shadow-sm ${className}`}>{children}</div>;
@@ -44,7 +45,7 @@ export function ErrorNote({ children }: { children: ReactNode }) {
   return <p className="rounded-xl bg-red-50 px-3 py-2 text-sm text-red-700">{children}</p>;
 }
 
-export function StatusPill({ status }: { status: "PENDING" | "PAID" }) {
+export function StatusPill({ status }: { status: ParticipantStatus }) {
   return status === "PAID" ? (
     <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">Paid</span>
   ) : (

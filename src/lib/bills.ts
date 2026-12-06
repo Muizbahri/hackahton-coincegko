@@ -63,6 +63,12 @@ export const createBillSchema = z
       .trim()
       .min(1, "Bill title is required")
       .max(100, "Bill title must be 100 characters or fewer"),
+    hostName: z
+      .string()
+      .trim()
+      .max(60, "Host name must be 60 characters or fewer")
+      .optional()
+      .transform((value) => (value && value.length > 0 ? value : null)),
     hostWallet: solanaAddressSchema,
     fiatCurrency: z.enum(FIAT_CURRENCIES),
     totalFiatAmount: z
@@ -226,7 +232,7 @@ export function buildShareUrl(billId: string, requestOrigin?: string): string {
     /\/+$/,
     "",
   );
-  return `${baseUrl}/bill/${encodeURIComponent(billId)}`;
+  return `${baseUrl}/pay/${encodeURIComponent(billId)}`;
 }
 
 export type BillWithParticipantsRecord = PrismaBill & {
@@ -268,6 +274,7 @@ export function serializeBill(
   return {
     id: record.id,
     title: record.title,
+    hostName: record.hostName ?? null,
     hostWallet: record.hostWallet,
     hostUsdcAta: meta.hostUsdcAta,
     hostUsdcAtaExists: meta.hostUsdcAtaExists,

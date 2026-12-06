@@ -277,81 +277,91 @@ export async function getSolanaOnchainTokens(
     batches.push(uncachedMints.slice(i, i + ONCHAIN_MULTI_BATCH_SIZE));
   }
 
-  for (const batch of batches) {
-    const encodedAddresses = batch.map(encodeURIComponent).join(",");
-    const payload = await fetchCoinGeckoJson<OnchainMultiTokensResponse>(
-      `/onchain/networks/solana/tokens/multi/${encodedAddresses}?include=top_pools`,
+  // Fetch up to 3 CoinGecko multi-token batches concurrently to keep scans fast
+  const MAX_CONCURRENT_BATCHES = 3;
+  for (let i = 0; i < batches.length; i += MAX_CONCURRENT_BATCHES) {
+    const chunk = batches.slice(i, i + MAX_CONCURRENT_BATCHES);
+    const chunkPayloads = await Promise.all(
+      chunk.map(async (batch) => {
+        const encodedAddresses = batch.map(encodeURIComponent).join(",");
+        const payload = await fetchCoinGeckoJson<OnchainMultiTokensResponse>(
+          `/onchain/networks/solana/tokens/multi/${encodedAddresses}?include=top_pools`,
+        );
+        return { batch, payload };
+      }),
     );
 
-    const poolReserveById = new Map<string, number>();
-    for (const includedItem of payload.included ?? []) {
-      if (includedItem.type === "pool") {
-        const reserve = parsePositiveNumber(
-          includedItem.attributes?.reserve_in_usd,
-        );
-        if (reserve !== null) {
-          poolReserveById.set(includedItem.id, reserve);
-        }
-      }
-    }
-
-    const foundInBatch = new Set<string>();
-
-    for (const tokenItem of payload.data ?? []) {
-      const attrs = tokenItem.attributes;
-      const address = attrs?.address?.trim();
-      if (!address) {
-        continue;
-      }
-
-      foundInBatch.add(address);
-
-      let totalReserveUsd = parsePositiveNumber(attrs?.total_reserve_in_usd);
-      if (totalReserveUsd === null) {
-        const linkedPools = tokenItem.relationships?.top_pools?.data ?? [];
-        let summedPoolReserve = 0;
-        for (const poolRef of linkedPools) {
-          const reserve = poolReserveById.get(poolRef.id);
-          if (reserve !== undefined) {
-            summedPoolReserve += reserve;
+    for (const { batch, payload } of chunkPayloads) {
+      const poolReserveById = new Map<string, number>();
+      for (const includedItem of payload.included ?? []) {
+        if (includedItem.type === "pool") {
+          const reserve = parsePositiveNumber(
+            includedItem.attributes?.reserve_in_usd,
+          );
+          if (reserve !== null) {
+            poolReserveById.set(includedItem.id, reserve);
           }
         }
-        if (summedPoolReserve > 0) {
-          totalReserveUsd = summedPoolReserve;
-        }
       }
 
-      const tokenData: CoinGeckoOnchainToken = {
-        mint: address,
-        symbol: attrs?.symbol?.trim() || null,
-        name: attrs?.name?.trim() || null,
-        decimals:
-          typeof attrs?.decimals === "number" && Number.isInteger(attrs.decimals)
-            ? attrs.decimals
-            : null,
-        logoUri: sanitizeImageUrl(attrs?.image_url),
-        priceUsd: parsePositiveNumber(attrs?.price_usd),
-        totalReserveUsd,
-      };
+      const foundInBatch = new Set<string>();
 
-      setCachedValue(`cg:sol:token:${address}`, tokenData);
-      result.set(address, tokenData);
-    }
+      for (const tokenItem of payload.data ?? []) {
+        const attrs = tokenItem.attributes;
+        const address = attrs?.address?.trim();
+        if (!address) {
+          continue;
+        }
 
-    // Cache negative lookup briefly (30s) so unknown dust tokens don't hammer CoinGecko
-    for (const mint of batch) {
-      if (!foundInBatch.has(mint)) {
-        const emptyData: CoinGeckoOnchainToken = {
-          mint,
-          symbol: null,
-          name: null,
-          decimals: null,
-          logoUri: null,
-          priceUsd: null,
-          totalReserveUsd: null,
+        foundInBatch.add(address);
+
+        let totalReserveUsd = parsePositiveNumber(attrs?.total_reserve_in_usd);
+        if (totalReserveUsd === null) {
+          const linkedPools = tokenItem.relationships?.top_pools?.data ?? [];
+          let summedPoolReserve = 0;
+          for (const poolRef of linkedPools) {
+            const reserve = poolReserveById.get(poolRef.id);
+            if (reserve !== undefined) {
+              summedPoolReserve += reserve;
+            }
+          }
+          if (summedPoolReserve > 0) {
+            totalReserveUsd = summedPoolReserve;
+          }
+        }
+
+        const tokenData: CoinGeckoOnchainToken = {
+          mint: address,
+          symbol: attrs?.symbol?.trim() || null,
+          name: attrs?.name?.trim() || null,
+          decimals:
+            typeof attrs?.decimals === "number" && Number.isInteger(attrs.decimals)
+              ? attrs.decimals
+              : null,
+          logoUri: sanitizeImageUrl(attrs?.image_url),
+          priceUsd: parsePositiveNumber(attrs?.price_usd),
+          totalReserveUsd,
         };
-        setCachedValue(`cg:sol:token:${mint}`, emptyData, 30_000);
-        result.set(mint, emptyData);
+
+        setCachedValue(`cg:sol:token:${address}`, tokenData);
+        result.set(address, tokenData);
+      }
+
+      // Cache negative lookup briefly (30s) so unknown dust tokens don't hammer CoinGecko
+      for (const mint of batch) {
+        if (!foundInBatch.has(mint)) {
+          const emptyData: CoinGeckoOnchainToken = {
+            mint,
+            symbol: null,
+            name: null,
+            decimals: null,
+            logoUri: null,
+            priceUsd: null,
+            totalReserveUsd: null,
+          };
+          setCachedValue(`cg:sol:token:${mint}`, emptyData, 30_000);
+          result.set(mint, emptyData);
+        }
       }
     }
   }

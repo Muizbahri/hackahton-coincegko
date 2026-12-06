@@ -2,24 +2,47 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import type { Bill } from "@/lib/types";
+import type { Bill } from "@/types/bill";
 
 export function useBill(id: string, pollMs = 0) {
   const [bill, setBill] = useState<Bill | null>(null);
+  const [ataCheckUnavailable, setAtaCheckUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    try { setBill(await api.getBill(id)); setError(null); }
-    catch (e) { setError(e instanceof Error ? e.message : "Could not load bill"); }
+    try {
+      const res = await api.getBill(id);
+      setBill(res.bill);
+      setAtaCheckUnavailable(Boolean(res.ataCheckUnavailable));
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not load bill");
+    }
   }, [id]);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    refresh();
-    if (!pollMs) return;
-    const t = setInterval(refresh, pollMs);
-    return () => clearInterval(t);
-  }, [refresh, pollMs]);
+    let active = true;
+    const run = async () => {
+      try {
+        const res = await api.getBill(id);
+        if (!active) return;
+        setBill(res.bill);
+        setAtaCheckUnavailable(Boolean(res.ataCheckUnavailable));
+        setError(null);
+      } catch (e) {
+        if (!active) return;
+        setError(e instanceof Error ? e.message : "Could not load bill");
+      }
+    };
 
-  return { bill, error, refresh, setBill };
+    void run();
+    if (!pollMs) return () => { active = false; };
+    const timer = setInterval(() => void run(), pollMs);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [id, pollMs]);
+
+  return { bill, ataCheckUnavailable, error, refresh, setBill };
 }

@@ -30,7 +30,6 @@ export const SOLANA_WRAPPED_SOL_DECIMALS = 9;
 
 export const SOLANA_USDC_MINT = new PublicKey(SOLANA_USDC_MINT_ADDRESS);
 
-const DEFAULT_SOLANA_RPC_URL = "https://api.mainnet-beta.solana.com";
 const DEFAULT_RPC_TIMEOUT_MS = 8_000;
 const VERIFY_TX_RETRY_COUNT = 2;
 const VERIFY_TX_RETRY_DELAY_MS = 1_200;
@@ -63,9 +62,14 @@ let cachedConnection: { url: string; connection: Connection } | null = null;
 
 export function getSolanaRpcUrl(): string {
   const configured = process.env.NEXT_PUBLIC_SOLANA_RPC_URL?.trim();
-  return configured && configured.length > 0
-    ? configured
-    : DEFAULT_SOLANA_RPC_URL;
+  if (!configured) {
+    throw new SolanaRpcError(
+      "Solana RPC URL is not configured (NEXT_PUBLIC_SOLANA_RPC_URL).",
+      503,
+      "SOLANA_RPC_NOT_CONFIGURED",
+    );
+  }
+  return configured;
 }
 
 export function getSolanaConnection(): Connection {
@@ -114,12 +118,44 @@ export function isValidSolanaAddress(address: string): boolean {
   }
 }
 
+const BASE58_ALPHABET =
+  "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+function decodeBase58ByteLength(input: string): number | null {
+  let leadingZeros = 0;
+  while (leadingZeros < input.length && input[leadingZeros] === "1") {
+    leadingZeros++;
+  }
+
+  const bytes: number[] = [];
+  for (let i = leadingZeros; i < input.length; i++) {
+    const value = BASE58_ALPHABET.indexOf(input[i]);
+    if (value < 0) return null;
+
+    let carry = value;
+    for (let j = 0; j < bytes.length; j++) {
+      carry += bytes[j] * 58;
+      bytes[j] = carry & 0xff;
+      carry >>= 8;
+    }
+    while (carry > 0) {
+      bytes.push(carry & 0xff);
+      carry >>= 8;
+    }
+  }
+
+  return leadingZeros + bytes.length;
+}
+
 /**
- * Validates Base58 syntax and length for a Solana transaction signature (64 bytes Base58).
+ * Validates Base58 encoding and exact 64-byte Ed25519 length for a Solana transaction signature.
  */
 export function isValidSolanaSignature(signature: string): boolean {
   const trimmed = signature.trim();
-  return /^[1-9A-HJ-NP-Za-km-z]{64,96}$/.test(trimmed);
+  if (!/^[1-9A-HJ-NP-Za-km-z]{64,96}$/.test(trimmed)) {
+    return false;
+  }
+  return decodeBase58ByteLength(trimmed) === 64;
 }
 
 /**
@@ -668,10 +704,18 @@ export async function verifyUsdcPaymentTransaction(params: {
         "Solana RPC timed out while verifying transaction",
       );
     } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : "Unknown RPC error";
+      if (/invalid param/i.test(errorMsg)) {
+        throw new SolanaPaymentError(
+          "Must be a valid Solana transaction signature.",
+          400,
+          "INVALID_TX_SIGNATURE",
+        );
+      }
       if (attempt === VERIFY_TX_RETRY_COUNT) {
         console.error(
           "[solana] Failed to fetch transaction for verification:",
-          error instanceof Error ? error.message : "Unknown RPC error",
+          errorMsg,
         );
         throw new SolanaRpcError(
           "Could not reach Solana RPC to verify transaction. Please retry.",

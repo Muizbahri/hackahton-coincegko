@@ -2,26 +2,25 @@
 
 This document is the integration reference for all implemented SplitChain MVP backend routes (`src/app/api/**`).
 
-- **Backend shared types:** `src/types/bill.ts` (`@/types/bill`)
-- **Frontend API adapter:** `src/lib/api.ts` (uses `src/lib/types.ts`; set `NEXT_PUBLIC_USE_MOCK=true` for frontend-only mock mode, or `false` to talk to the live Next.js backend)
+- **Shared types (Backend & Frontend):** `src/types/bill.ts` (`@/types/bill`)
+- **Frontend API adapter:** `src/lib/api.ts` (wired directly to all live backend routes below; set `NEXT_PUBLIC_USE_MOCK=true` only for offline frontend-only mock mode)
 - **Base URL:** Relative `/api/...` inside Next.js (e.g., `fetch("/api/prices")`).
 - **CoinGecko attribution:** All market rates and token liquidity come from the server-side CoinGecko Analyst API. Display a visible **"Data by CoinGecko"** label (linking to `https://www.coingecko.com`) in the UI footer and near price/token liquidity displays.
 - **No API keys in frontend:** Never call CoinGecko from browser code or read `COINGECKO_API_KEY` in client components.
 
 ---
 
-## Frontend ⇄ Backend Route Mapping Note
+## Implemented Routes Overview
 
-Azrul's initial frontend adapter (`src/lib/api.ts`) was written against the early draft PRD route names, while the implemented backend uses the streamlined Phase 1–3 endpoints below. Keep this mapping in mind when wiring `src/lib/api.ts` to the live backend:
-
-| Implemented Backend Route (`src/app/api/`) | Draft PRD Route (currently in `src/lib/api.ts`) |
-| --- | --- |
-| `GET /api/prices` | `GET /api/rates` |
-| `POST /api/bills` | `POST /api/bills` *(note payload/response shape differences below)* |
-| `GET /api/bills/[id]` | `GET /api/bills/[id]` *(note wrapped `{ bill }` vs flat object)* |
-| `POST /api/wallet-tokens` | `POST /api/tokens/eligibility` |
-| `POST /api/pay/transaction` | `POST /api/jupiter/quote` + `POST /api/jupiter/swap` + client-side USDC transfer |
-| `POST /api/pay/verify` | `POST /api/bills/[id]/payments/verify` |
+| Route | Method | Used By |
+| --- | --- | --- |
+| `/api/prices` | `GET` | `BillForm.tsx` live fiat-to-USDC estimate |
+| `/api/bills` | `POST` | `BillForm.tsx` bill creation (stores `Bill` + `Participant[]` in PostgreSQL) |
+| `/api/bills/[id]` | `GET` | `BillView.tsx` (`/bill/[id]`) & `PayView.tsx` (`/pay/[billId]`) via `useBill.ts` |
+| `/api/wallet-tokens` | `POST` | `PayView.tsx` via `useWalletTokens.ts` (server-side RPC scan + CoinGecko DEX liquidity) |
+| `/api/pay/quote` | `POST` | `PayView.tsx` live pre-pay Jupiter `ExactOut` quote preview |
+| `/api/pay/transaction` | `POST` | `PayView.tsx` fresh unsigned `VersionedTransaction` (`DIRECT_USDC` or `JUPITER_SWAP`) |
+| `/api/pay/verify` | `POST` | `PayView.tsx` on-chain Solana RPC verification + PostgreSQL `PAID` settlement |
 
 ---
 
@@ -88,6 +87,7 @@ Creates a new bill and participant shares using live CoinGecko USDC exchange rat
 ```json
 {
   "title": "Nasi Lemak Dinner",
+  "hostName": "Azrul",
   "hostWallet": "vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg",
   "fiatCurrency": "MYR",
   "totalFiatAmount": 100,
@@ -99,6 +99,7 @@ Creates a new bill and participant shares using live CoinGecko USDC exchange rat
   ]
 }
 ```
+*(Optional `hostName`: trimmed string up to 60 characters; persisted on `Bill.hostName` as `null` when omitted.)*
 
 #### Request JSON (`CUSTOM` Split)
 When `splitMode` is `"CUSTOM"`, every participant must include `shareFiatAmount` and all shares must sum exactly to `totalFiatAmount`.
@@ -123,6 +124,7 @@ When `splitMode` is `"CUSTOM"`, every participant must include `shareFiatAmount`
   "bill": {
     "id": "cm4abc123def456",
     "title": "Nasi Lemak Dinner",
+    "hostName": "Azrul",
     "hostWallet": "vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg",
     "hostUsdcAta": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
     "hostUsdcAtaExists": true,
@@ -132,7 +134,7 @@ When `splitMode` is `"CUSTOM"`, every participant must include `shareFiatAmount`
     "totalUsdcAtomic": "22471910",
     "exchangeRate": 4.45,
     "createdAt": "2026-12-06T04:32:00.000Z",
-    "shareUrl": "http://localhost:3000/bill/cm4abc123def456",
+    "shareUrl": "http://localhost:3000/pay/cm4abc123def456",
     "paidCount": 0,
     "totalParticipants": 3,
     "isFullyPaid": false,
@@ -154,7 +156,7 @@ When `splitMode` is `"CUSTOM"`, every participant must include `shareFiatAmount`
       }
     ]
   },
-  "shareUrl": "http://localhost:3000/bill/cm4abc123def456",
+  "shareUrl": "http://localhost:3000/pay/cm4abc123def456",
   "hostUsdcAta": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
   "hostUsdcAtaExists": true,
   "warning": null
@@ -182,6 +184,7 @@ GET /api/bills/cm4abc123def456
   "bill": {
     "id": "cm4abc123def456",
     "title": "Nasi Lemak Dinner",
+    "hostName": "Azrul",
     "hostWallet": "vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg",
     "hostUsdcAta": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
     "hostUsdcAtaExists": true,
@@ -191,7 +194,7 @@ GET /api/bills/cm4abc123def456
     "totalUsdcAtomic": "22471910",
     "exchangeRate": 4.45,
     "createdAt": "2026-12-06T04:32:00.000Z",
-    "shareUrl": "http://localhost:3000/bill/cm4abc123def456",
+    "shareUrl": "http://localhost:3000/pay/cm4abc123def456",
     "paidCount": 1,
     "totalParticipants": 3,
     "isFullyPaid": false,
@@ -288,7 +291,43 @@ Scans a connected Solana wallet's native SOL and SPL token balances, fetches liv
 
 ---
 
-## 5. Build Unsigned Payment Transaction
+## 5. Preview Live Payment Quote
+
+### `POST /api/pay/quote`
+
+Read-only quote preview for an unpaid participant share (`DIRECT_USDC` or Jupiter `ExactOut` swap). Call this when a friend selects a token so the UI shows live input cost & validates route/Host ATA availability without minting a soon-to-expire Solana transaction blockhash.
+
+#### Request JSON
+```json
+{
+  "billId": "cm4abc123def456",
+  "participantId": "cm4part001",
+  "inputTokenMint": "So11111111111111111111111111111111111111112",
+  "slippageBps": 50
+}
+```
+
+#### Success Response (`200 OK`)
+```json
+{
+  "mode": "JUPITER_SWAP",
+  "inputTokenMint": "So11111111111111111111111111111111111111112",
+  "expectedUsdcAmount": 7.490637,
+  "expectedUsdcAtomic": "7490637",
+  "estimatedInputAmount": "0.038412",
+  "estimatedInputRaw": "38412000",
+  "maxInputAmount": "0.038604",
+  "maxInputRaw": "38604000",
+  "slippageBps": 50,
+  "priceImpactPct": "0.001",
+  "hostUsdcAta": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+  "hostUsdcAtaExists": true
+}
+```
+
+---
+
+## 6. Build Unsigned Payment Transaction
 
 ### `POST /api/pay/transaction`
 
@@ -333,7 +372,7 @@ Builds an unsigned Solana **`VersionedTransaction` (v0)** serialized as `transac
 
 ---
 
-## 6. Verify Confirmed Transaction & Mark Paid
+## 7. Verify Confirmed Transaction & Mark Paid
 
 ### `POST /api/pay/verify`
 

@@ -22,6 +22,7 @@ const MIN_LIQUIDITY_USD = 10_000;
 const SWAP_SLIPPAGE_BUFFER_MULTIPLIER = 1.015; // 1.5% buffer for non-USDC swaps
 const SLIPPAGE_BUFFER_PERCENT = 1.5;
 const NATIVE_SOL_FEE_RESERVE = 0.003; // Reserve a small amount of SOL for Solana network fees
+const MAX_SCANNED_TOKENS = 90; // Cap CoinGecko batch lookups (3 batches of 30) to keep scans fast on spam-heavy wallets
 
 const walletTokensRequestSchema = z.object({
   walletAddress: solanaAddressSchema,
@@ -112,11 +113,20 @@ export async function POST(
       );
     }
 
+    // Prioritize USDC and native SOL before capping to MAX_SCANNED_TOKENS so heavy wallets stay fast
+    const prioritizedBalances = [...rawBalances]
+      .sort((a, b) => {
+        if (a.isUsdc !== b.isUsdc) return a.isUsdc ? -1 : 1;
+        if (a.isNativeSol !== b.isNativeSol) return a.isNativeSol ? -1 : 1;
+        return 0;
+      })
+      .slice(0, MAX_SCANNED_TOKENS);
+
     const onchainMap = await getSolanaOnchainTokens(
-      rawBalances.map((item) => item.mint),
+      prioritizedBalances.map((item) => item.mint),
     );
 
-    const enriched: WalletToken[] = rawBalances.map((item) => {
+    const enriched: WalletToken[] = prioritizedBalances.map((item) => {
       const market = onchainMap.get(item.mint);
 
       const symbol = item.isNativeSol

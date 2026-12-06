@@ -30,6 +30,7 @@ export interface Participant {
 export interface Bill {
   id: string;
   title: string;
+  hostName: string | null;
   hostWallet: string;
   hostUsdcAta: string;
   hostUsdcAtaExists: boolean;
@@ -84,6 +85,7 @@ export interface CreateBillParticipantInput {
 
 export interface CreateBillRequest {
   title: string;
+  hostName?: string;
   hostWallet: string;
   fiatCurrency: FiatCurrency;
   totalFiatAmount: number;
@@ -141,6 +143,33 @@ export interface WalletTokensResponse {
 // ---------------------------------------------------------------------------
 // Phase 3: Solana & Jupiter Payment Payloads
 // ---------------------------------------------------------------------------
+
+export interface PayQuoteRequest {
+  billId: string;
+  participantId: string;
+  inputTokenMint: string;
+  /** Optional slippage tolerance in basis points for Jupiter ExactOut swaps (default 50 = 0.5%). */
+  slippageBps?: number;
+}
+
+export interface PayQuoteResponse {
+  mode: PaymentMode;
+  inputTokenMint: string;
+  expectedUsdcAmount: number;
+  expectedUsdcAtomic: string;
+  /** Human-readable estimated input token amount. */
+  estimatedInputAmount: string;
+  /** Raw integer input amount in input token base units. */
+  estimatedInputRaw: string;
+  /** Maximum input token amount accounting for slippage (equals estimatedInputAmount for DIRECT_USDC). */
+  maxInputAmount: string;
+  /** Raw integer maximum input amount in input token base units. */
+  maxInputRaw: string;
+  slippageBps: number;
+  priceImpactPct: string | null;
+  hostUsdcAta: string;
+  hostUsdcAtaExists: boolean;
+}
 
 export interface PayTransactionRequest {
   billId: string;
