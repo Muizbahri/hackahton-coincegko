@@ -1,11 +1,27 @@
 # SplitChain — Backend API Contract
 
-This document is the integration reference for all SplitChain MVP backend routes.
+This document is the integration reference for all implemented SplitChain MVP backend routes (`src/app/api/**`).
 
-- **Shared TypeScript types:** Import directly from `@/types/bill` (`src/types/bill.ts`).
+- **Backend shared types:** `src/types/bill.ts` (`@/types/bill`)
+- **Frontend API adapter:** `src/lib/api.ts` (uses `src/lib/types.ts`; set `NEXT_PUBLIC_USE_MOCK=true` for frontend-only mock mode, or `false` to talk to the live Next.js backend)
 - **Base URL:** Relative `/api/...` inside Next.js (e.g., `fetch("/api/prices")`).
-- **CoinGecko attribution:** All market rates and token liquidity come from the server-side CoinGecko Analyst API. Please display a visible **"Data by CoinGecko"** label (linking to `https://www.coingecko.com`) in the UI footer and near price/token liquidity displays.
+- **CoinGecko attribution:** All market rates and token liquidity come from the server-side CoinGecko Analyst API. Display a visible **"Data by CoinGecko"** label (linking to `https://www.coingecko.com`) in the UI footer and near price/token liquidity displays.
 - **No API keys in frontend:** Never call CoinGecko from browser code or read `COINGECKO_API_KEY` in client components.
+
+---
+
+## Frontend ⇄ Backend Route Mapping Note
+
+Azrul's initial frontend adapter (`src/lib/api.ts`) was written against the early draft PRD route names, while the implemented backend uses the streamlined Phase 1–3 endpoints below. Keep this mapping in mind when wiring `src/lib/api.ts` to the live backend:
+
+| Implemented Backend Route (`src/app/api/`) | Draft PRD Route (currently in `src/lib/api.ts`) |
+| --- | --- |
+| `GET /api/prices` | `GET /api/rates` |
+| `POST /api/bills` | `POST /api/bills` *(note payload/response shape differences below)* |
+| `GET /api/bills/[id]` | `GET /api/bills/[id]` *(note wrapped `{ bill }` vs flat object)* |
+| `POST /api/wallet-tokens` | `POST /api/tokens/eligibility` |
+| `POST /api/pay/transaction` | `POST /api/jupiter/quote` + `POST /api/jupiter/swap` + client-side USDC transfer |
+| `POST /api/pay/verify` | `POST /api/bills/[id]/payments/verify` |
 
 ---
 
@@ -261,25 +277,6 @@ Scans a connected Solana wallet's native SOL and SPL token balances, fetches liv
       "isLiquid": true,
       "isEligible": true,
       "ineligibleReason": null
-    },
-    {
-      "mint": "LowLiqTokenMintAddress...",
-      "symbol": "MEME",
-      "name": "Tiny Meme",
-      "logoUri": null,
-      "decimals": 6,
-      "balance": 50000,
-      "rawBalance": "50000000000",
-      "priceUsd": 0.001,
-      "balanceUsd": 50,
-      "totalReserveUsd": 2400,
-      "estimatedInputAmount": 7603,
-      "isUsdc": false,
-      "isNativeSol": false,
-      "hasEnoughBalance": true,
-      "isLiquid": false,
-      "isEligible": false,
-      "ineligibleReason": "Low pool liquidity (under $10,000 USD)"
     }
   ],
   "timestamp": "2026-12-06T04:35:00.000Z",
