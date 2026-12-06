@@ -105,28 +105,24 @@ To keep the codebase simple, secure, and finishable in 9 days, we will enforce s
 
 ## 5. Simple Database Schema (PostgreSQL + Prisma)
 
-Only **3 essential tables** are needed (`Bill`, `Participant`, `Payment`) to keep the schema minimal, normalized, and tamper-resistant.
+Only **2 clean tables** are needed (`Bill` and `Participant`) to keep the MVP schema minimal, fast to query, and tamper-resistant.
 
 ### `Bill`
 Stores the bill details, locked fiat-to-USDC rate, and Host receiving address.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `id` | `String @id @default(cuid())` | Short unique ID used in `/bill/[id]` |
+| `id` | `String @id @default(cuid())` | Unique ID used in `/bill/[id]` |
 | `title` | `String` | Bill name (e.g., `"Team Lunch"`) |
-| `hostName` | `String?` | Optional display name for the Host |
 | `hostWallet` | `String` | Validated Solana base58 public key |
-| `hostUsdcAta` | `String` | Derived Host USDC Associated Token Account address |
 | `fiatCurrency` | `Enum (MYR, USD, EUR, SGD)` | Local currency entered by Host |
 | `totalFiatAmount` | `Decimal(12, 2)` | Total bill amount in local fiat |
-| `fiatPerUsdcRate` | `Decimal(18, 8)` | Locked CoinGecko fiat-per-1-USDC rate at bill creation |
-| `totalUsdcAtomic` | `BigInt` | Total bill in exact USDC atomic units (`1 USDC = 1_000_000`) |
-| `status` | `Enum (OPEN, SETTLED)` | Automatically becomes `SETTLED` once all participants pay |
+| `totalUsdcAmount` | `Decimal(18, 6)` | Total bill amount in USDC |
+| `exchangeRate` | `Decimal(18, 8)` | Locked fiat-per-1-USDC rate at bill creation |
 | `createdAt` | `DateTime @default(now())` | Creation timestamp |
-| `updatedAt` | `DateTime @updatedAt` | Last update timestamp |
 
 ### `Participant`
-Stores each friend's split share within a bill.
+Stores each friend's split share and verified on-chain payment details within a bill.
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -134,27 +130,13 @@ Stores each friend's split share within a bill.
 | `billId` | `String` (FK -> `Bill.id`) | Parent bill (indexed, cascade delete) |
 | `name` | `String` | Friend's display name (e.g., `"Aina"`) |
 | `shareFiatAmount` | `Decimal(12, 2)` | Friend's share in bill fiat currency |
-| `shareUsdcAtomic` | `BigInt` | Exact USDC atomic units required from this friend |
-| `status` | `Enum (PENDING, PAID)` | Payment state |
-| `createdAt` | `DateTime @default(now())` | Creation timestamp |
-| `updatedAt` | `DateTime @updatedAt` | Last update timestamp |
-
-### `Payment`
-Stores the verified on-chain settlement receipt (1-to-1 with a paid `Participant`).
-
-| Field | Type | Description |
-| --- | --- | --- |
-| `id` | `String @id @default(cuid())` | Unique payment ID |
-| `billId` | `String` (FK -> `Bill.id`) | Parent bill (indexed) |
-| `participantId` | `String @unique` (FK -> `Participant.id`) | Ensures one participant cannot be marked paid twice |
-| `payerWallet` | `String` | Friend's Solana wallet address that signed the tx |
-| `paidTokenMint` | `String` | Mint address of token spent (SOL wrapped mint or SPL mint) |
-| `paidTokenSymbol` | `String` | Token ticker (e.g., `USDC`, `SOL`, `JUP`, `BONK`) |
-| `paidTokenAmount` | `String` | Formatted/raw token amount spent by friend |
-| `receivedUsdcAtomic` | `BigInt` | Verified on-chain USDC atomic units received by Host ATA |
-| `paymentMethod` | `Enum (DIRECT_USDC, JUPITER_EXACT_OUT)` | Direct SPL transfer vs Jupiter swap |
-| `txSignature` | `String @unique` | On-chain Solana signature (unique prevents replay attacks) |
-| `verifiedAt` | `DateTime @default(now())` | Timestamp when backend RPC verification succeeded |
+| `shareUsdcAmount` | `Decimal(18, 6)` | Exact USDC amount required from this friend |
+| `status` | `Enum (UNPAID, PAID)` | Payment state |
+| `payerWallet` | `String?` | Friend's Solana wallet address that signed the tx |
+| `paidTokenMint` | `String?` | Mint address of token spent (SOL wrapped mint or SPL mint) |
+| `paidTokenSymbol` | `String?` | Token ticker (e.g., `USDC`, `SOL`, `JUP`, `BONK`) |
+| `txSignature` | `String? @unique` | On-chain Solana signature (unique prevents replay attacks) |
+| `paidAt` | `DateTime?` | Timestamp when backend RPC verification succeeded |
 
 ---
 
@@ -164,13 +146,12 @@ Stores the verified on-chain settlement receipt (1-to-1 with a paid `Participant
 
 | Route | Method | Purpose | External Services |
 | --- | --- | --- | --- |
-| `/api/rates` | `GET` | Returns latest USDC exchange rates for `MYR`, `USD`, `EUR`, `SGD` (short server-side cache ~60s to avoid rate limits). | CoinGecko Analyst API (`/simple/price`) |
-| `/api/bills` | `POST` | Validates payload with Zod, fetches/locks USDC rate server-side, derives Host USDC ATA, checks Host ATA existence, and inserts `Bill` + `Participant` rows in a transaction. | CoinGecko Analyst API, Solana RPC, PostgreSQL |
-| `/api/bills/[id]` | `GET` | Fetches bill details, participant list, Host ATA status, and verified payment receipts for `/bill/[id]`. | PostgreSQL |
-| `/api/tokens/eligibility` | `POST` | Accepts friend's wallet token list (`mint`, `uiAmount`, `decimals`) and target `shareUsdcAtomic`. Fetches Solana onchain token prices & DEX pool reserves from CoinGecko Analyst API, computes USD value & liquidity check, and returns sorted eligible/ineligible tokens. | CoinGecko Analyst API (`/onchain/networks/solana/tokens/multi/{addresses}` + top pools) |
-| `/api/jupiter/quote` | `POST` | Validates `billId`, `participantId`, `inputMint`, and `slippageBps`. Fetches a Jupiter v1 `ExactOut` quote for the participant's exact `shareUsdcAtomic` (never trusts client-supplied USDC amount). | Jupiter Swap API v1 (`/quote`), PostgreSQL |
-| `/api/jupiter/swap` | `POST` | Validates quote + `payerWallet`, confirms Host USDC ATA exists on-chain, and requests a serialized transaction from Jupiter v1 (`/swap`) targeting `destinationTokenAccount = bill.hostUsdcAta`. | Jupiter Swap API v1 (`/swap`), Solana RPC, PostgreSQL |
-| `/api/bills/[id]/payments/verify` | `POST` | Verifies a submitted `txSignature` directly against Solana RPC (`confirmed`/`finalized`, `meta.err === null`, unused `txSignature`, Host USDC ATA delta `>= participant.shareUsdcAtomic`), then creates `Payment` and marks `Participant` as `PAID` (and `Bill` as `SETTLED` if all paid) atomically. | Solana RPC, PostgreSQL |
+| `/api/bills` | `POST` | Validates payload with Zod, computes equal/custom splits in fiat & USDC, checks Host USDC ATA on Solana, creates `Bill` + `Participant` rows, and returns shareable link data. | Solana RPC, CoinGecko Analyst API (Phase 2), PostgreSQL |
+| `/api/bills/[id]` | `GET` | Fetches full bill details, participant shares, payment statuses, Host ATA status, and Solscan URLs for paid participants. | Solana RPC, PostgreSQL |
+| `/api/prices` | `GET` | Returns live USDC exchange rates for `MYR`, `USD`, `EUR`, `SGD` (with short server-side cache 30–60s). | CoinGecko Analyst API (`/simple/price`) |
+| `/api/wallet-tokens` | `POST` | Scans payer's native SOL + SPL token balances on Solana, batch-queries CoinGecko onchain prices & DEX pool reserves, and flags balance sufficiency & `isLiquid` (`>= $10,000` reserve). | Solana RPC, CoinGecko Analyst API (`/onchain/networks/solana/tokens/multi/{addresses}?include=top_pools`) |
+| `/api/pay/transaction` | `POST` | Validates unpaid participant share and returns a base64 unsigned transaction: direct SPL USDC transfer (with ATA creation if needed) or Jupiter `ExactOut` swap targeting Host USDC ATA. | Jupiter Swap API, Solana RPC, PostgreSQL |
+| `/api/pay/verify` | `POST` | Verifies the submitted `txSignature` on Solana RPC (confirmed without error, USDC arrived at Host ATA, unused signature), marks participant `PAID`, and stores `txSignature` and `paidAt`. | Solana RPC, PostgreSQL |
 
 ---
 
