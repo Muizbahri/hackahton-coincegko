@@ -1,153 +1,361 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useWallet } from "@solana/wallet-adapter-react";
+import { useWalletModal } from "@solana/wallet-adapter-react-ui";
 import { PublicKey } from "@solana/web3.js";
-import { Plus, X } from "lucide-react";
-import { api } from "@/lib/api";
-import { equalSplit, formatFiat } from "@/lib/format";
-import { CURRENCIES, type Currency, type RatesResponse } from "@/lib/types";
+import { Check, ChevronDown, Link2, Loader2, Plus, SquarePen, Wallet, X } from "lucide-react";
+import Link from "next/link";
+import { api, USE_MOCK } from "@/lib/api";
+import { equalSplit, paymentUrl, shortAddress } from "@/lib/format";
+import { CURRENCIES, type CreateBillInput, type Currency, type RatesResponse } from "@/lib/types";
+import BillPreview, { friendTone, money, type PreviewShare } from "./BillPreview";
 import CoinGeckoBadge from "./CoinGeckoBadge";
-import { Button, Card, ErrorNote, Field, inputCls } from "./ui";
+import { ErrorNote } from "./ui";
+import styles from "./BillBuilder.module.css";
 
-function isValidKey(s: string) {
-  try { new PublicKey(s); return s.length >= 32; } catch { return false; }
+type Friend = { id: number; name: string; amount: string };
+type CreatedLink = { draft: string; id: string; url: string; copied: boolean };
+
+function isValidKey(value: string) {
+  try {
+    return new PublicKey(value).toBase58() === value;
+  } catch {
+    return false;
+  }
+}
+
+function isFiatAmount(value: string) {
+  return /^\d*(\.\d{0,2})?$/.test(value.trim()) && Number(value) >= 0.01 && Number(value) <= 1_000_000;
+}
+
+function numericAmount(value: string) {
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount > 0 ? amount : 0;
+}
+
+function initials(name: string, fallback: string) {
+  return name.trim().split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0] ?? "").join("").toUpperCase() || fallback;
 }
 
 export default function BillForm() {
-  const router = useRouter();
-  const { publicKey } = useWallet();
+  const { publicKey, wallet: connectedWallet } = useWallet();
+  const { setVisible: openWalletModal } = useWalletModal();
+  const nextFriendId = useRef(2);
   const [title, setTitle] = useState("");
   const [hostName, setHostName] = useState("");
-  const [walletEdit, setWallet] = useState<string | null>(null);
+  const [walletEdit, setWalletEdit] = useState<string | null>(null);
   const [currency, setCurrency] = useState<Currency>("MYR");
   const [total, setTotal] = useState("");
-  const [names, setNames] = useState<string[]>(["", ""]);
+  const [friends, setFriends] = useState<Friend[]>([
+    { id: 0, name: "", amount: "" },
+    { id: 1, name: "", amount: "" },
+  ]);
   const [equal, setEqual] = useState(true);
-  const [custom, setCustom] = useState<string[]>(["", ""]);
+  const [includeMe, setIncludeMe] = useState(true);
+  const [hostAmount, setHostAmount] = useState("");
   const [rates, setRates] = useState<RatesResponse | null>(null);
+  const [rateUnavailable, setRateUnavailable] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [createdLink, setCreatedLink] = useState<CreatedLink | null>(null);
 
-  const wallet = walletEdit ?? publicKey?.toBase58() ?? "";
-  useEffect(() => { api.rates().then(setRates).catch(() => setRates(null)); }, []);
+  useEffect(() => {
+    let active = true;
+    async function refreshRates() {
+      try {
+        const nextRates = await api.rates();
+        if (active) {
+          setRates(nextRates);
+          setRateUnavailable(false);
+        }
+      } catch {
+        if (active) {
+          setRates(null);
+          setRateUnavailable(true);
+        }
+      }
+    }
+    void refreshRates();
+    const interval = setInterval(refreshRates, 60_000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, []);
 
-  const totalNum = Number(total) || 0;
-  const shares = useMemo(
-    () => (equal ? equalSplit(totalNum, names.length) : custom.map((c) => Number(c) || 0)),
-    [equal, totalNum, names.length, custom],
-  );
-  const customSum = shares.reduce((a, b) => a + b, 0);
-  const usdcEstimate = rates && totalNum ? totalNum / rates.usdcPer[currency] : null;
+  const connectedAddress = publicKey?.toBase58();
+  const walletAddress = (walletEdit ?? connectedAddress ?? "").trim();
+  const hostLabel = hostName.trim() || "You";
+  const totalAmount = numericAmount(total);
+  const rate = rates?.usdcPer[currency];
+  const participantCount = friends.length + Number(includeMe);
+  const equalShares = equalSplit(totalAmount, participantCount);
+  const friendShares = friends.map((friend, index) => equal ? equalShares[index] : numericAmount(friend.amount));
+  const ownShare = includeMe ? (equal ? equalShares[friends.length] : numericAmount(hostAmount)) : 0;
+  const assignedAmount = friendShares.reduce((sum, amount) => sum + amount, ownShare);
+  const collectAmount = friendShares.reduce((sum, amount) => sum + Math.round(amount * 100), 0) / 100;
+  const customBalanced = Math.abs(assignedAmount - totalAmount) < 0.005;
+  const draft = JSON.stringify([title, hostName, walletAddress, currency, total, friends, equal, includeMe, hostAmount]);
+  const currentLink = createdLink?.draft === draft ? createdLink : null;
 
-  function setCount(next: string[]) {
-    setNames(next);
-    setCustom((c) => next.map((_, i) => c[i] ?? ""));
+  const exampleAmounts = equal && !total.trim() ? equalSplit(120, participantCount) : null;
+  const previewFriends: PreviewShare[] = friends.map(({ id, name }, index) => ({
+    id,
+    name: name.trim() || `Friend ${index + 1}`,
+    amount: exampleAmounts?.[index] ?? friendShares[index],
+    tone: friendTone(id),
+  }));
+  const previewShares = includeMe
+    ? [{ id: "host", name: hostLabel, amount: exampleAmounts?.[friends.length] ?? ownShare, tone: "sage" as const }, ...previewFriends]
+    : previewFriends;
+
+  function updateFriend(id: number, change: Partial<Pick<Friend, "name" | "amount">>) {
+    setFriends((list) => list.map((friend) => friend.id === id ? { ...friend, ...change } : friend));
   }
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  function chooseSplitMode(isEqual: boolean) {
+    if (!isEqual && equal) {
+      setFriends((list) => list.map((friend, index) => ({
+        ...friend,
+        amount: friend.amount || (equalShares[index] > 0 ? equalShares[index].toFixed(2) : ""),
+      })));
+      if (includeMe && !hostAmount && ownShare > 0) setHostAmount(ownShare.toFixed(2));
+    }
+    setEqual(isEqual);
+  }
+
+  async function copyLink(link: CreatedLink) {
+    try {
+      await navigator.clipboard.writeText(link.url);
+      setCreatedLink({ ...link, copied: true });
+    } catch {
+      setCreatedLink({ ...link, copied: false });
+    }
+  }
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
     setError(null);
+    if (currentLink) {
+      await copyLink(currentLink);
+      return;
+    }
     if (!title.trim()) return setError("Give your bill a name.");
-    if (!isValidKey(wallet.trim())) return setError("Enter a valid Solana wallet address, or connect your wallet.");
-    if (totalNum <= 0) return setError("Enter the total amount.");
-    if (names.some((n) => !n.trim())) return setError("Fill in every friend's name.");
-    if (!equal && Math.abs(customSum - totalNum) > 0.009)
-      return setError(`Custom amounts add up to ${customSum.toFixed(2)}, but the total is ${totalNum.toFixed(2)}.`);
+    if (!isValidKey(walletAddress)) return setError("Connect a wallet or enter a valid Solana address.");
+    if (!isFiatAmount(total)) return setError("Enter a total from 0.01 to 1,000,000 with up to two decimal places.");
+    if (friends.some((friend) => !friend.name.trim())) return setError("Fill in every friend’s name.");
+    if (!equal && (friends.some((friend) => !isFiatAmount(friend.amount)) || (includeMe && !isFiatAmount(hostAmount)))) {
+      return setError("Enter an amount of at least 0.01 for each person, with up to two decimal places.");
+    }
+    if (!equal && !customBalanced) return setError("Custom shares must add up to the bill total.");
+    if (collectAmount <= 0 || friendShares.some((amount) => amount < 0.01) || (includeMe && ownShare < 0.01)) {
+      return setError("Increase the total so everyone’s share is at least 0.01.");
+    }
+
+    const input: CreateBillInput = {
+      title: title.trim(),
+      hostName: hostName.trim() || undefined,
+      hostWallet: walletAddress,
+      fiatCurrency: currency,
+      totalFiatAmount: collectAmount,
+      splitMode: equal && !includeMe ? "EQUAL" : "CUSTOM",
+      participants: friends.map((friend, index) => ({
+        name: friend.name.trim(),
+        shareFiatAmount: friendShares[index],
+      })),
+    };
     setBusy(true);
     try {
-      const { id } = await api.createBill({
-        title: title.trim(),
-        hostName: hostName.trim() || undefined,
-        hostWallet: wallet.trim(),
-        fiatCurrency: currency,
-        totalFiatAmount: totalNum,
-        participants: names.map((n, i) => ({ name: n.trim(), shareFiatAmount: shares[i] })),
-      });
-      router.push(`/bill/${id}`);
+      const { id } = await api.createBill(input);
+      const link = { draft, id, url: paymentUrl(id, window.location.origin), copied: false };
+      setCreatedLink(link);
+      await copyLink(link);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create the bill.");
+    } finally {
       setBusy(false);
     }
   }
 
   return (
-    <form onSubmit={submit} className="space-y-4">
-      <div className="py-2">
-        <h1 className="text-2xl font-bold">Split a bill</h1>
-        <p className="text-slate-600">Friends pay with whatever they hold. You get exact USDC.</p>
-      </div>
-
-      <Card className="space-y-4">
-        <Field label="What's the bill for?">
-          <input className={inputCls} placeholder="Nasi Lemak Dinner" value={title} onChange={(e) => setTitle(e.target.value)} />
-        </Field>
-        <Field label="Your name (optional)">
-          <input className={inputCls} placeholder="Azrul" value={hostName} onChange={(e) => setHostName(e.target.value)} />
-        </Field>
-        <Field label="Your Solana wallet" hint="This is where you'll receive USDC. Connect your wallet or paste the address.">
-          <input className={`${inputCls} font-mono text-sm`} placeholder="Wallet address" value={wallet} onChange={(e) => setWallet(e.target.value)} />
-        </Field>
-      </Card>
-
-      <Card className="space-y-4">
-        <div className="grid grid-cols-[110px_1fr] gap-3">
-          <Field label="Currency">
-            <select className={inputCls} value={currency} onChange={(e) => setCurrency(e.target.value as Currency)}>
-              {CURRENCIES.map((c) => <option key={c}>{c}</option>)}
-            </select>
-          </Field>
-          <Field label="Total amount">
-            <input className={inputCls} inputMode="decimal" placeholder="120.00" value={total} onChange={(e) => setTotal(e.target.value)} />
-          </Field>
-        </div>
-        {usdcEstimate !== null && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-indigo-50 px-3 py-2 text-sm text-indigo-900">
-            <span>≈ <b>{usdcEstimate.toFixed(2)} USDC</b> ({formatFiat(totalNum, currency)})</span>
-            <CoinGeckoBadge />
+    <div className={styles.workspace}>
+      <section className={styles.editor} aria-labelledby="split-title">
+        <form className={styles.form} onSubmit={submit}>
+          <div className={styles.intro}>
+            <h1 id="split-title">Split a bill</h1>
+            <p>Friends pay with the Solana tokens they hold. You receive USDC.</p>
           </div>
-        )}
-      </Card>
 
-      <Card className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="font-semibold">Who&apos;s splitting?</h2>
-          <div className="flex rounded-lg bg-slate-100 p-0.5 text-sm">
-            {[true, false].map((v) => (
-              <button type="button" key={String(v)} onClick={() => setEqual(v)}
-                className={`rounded-md px-3 py-1 font-medium ${equal === v ? "bg-white shadow-sm" : "text-slate-500"}`}>
-                {v ? "Equal" : "Custom"}
+          <fieldset disabled={busy} className={styles.fields}>
+            <div>
+              <label htmlFor="bill-title">What’s the bill for?</label>
+              <div className={styles.withIcon}>
+                <input id="bill-title" placeholder="Nasi Lemak Dinner" maxLength={100} value={title} onChange={(e) => setTitle(e.target.value)} />
+                <SquarePen size={15} aria-hidden="true" />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="host-name">Your name (optional)</label>
+              <input id="host-name" placeholder="Azrul" maxLength={60} value={hostName} onChange={(e) => setHostName(e.target.value)} />
+            </div>
+            <div>
+              {connectedAddress && walletEdit === null ? (
+                <>
+                  <span id="receiving-wallet-label" className={styles.fieldLabel}>Receiving wallet</span>
+                  <div className={styles.walletRow} aria-labelledby="receiving-wallet-label">
+                    <span className={styles.walletGlyph} aria-hidden="true"><Wallet size={12} /></span>
+                    <span className={styles.walletName}>{connectedWallet?.adapter.name ?? "Wallet"} ({shortAddress(connectedAddress)})</span>
+                    <button type="button" className={styles.walletAction} onClick={() => setWalletEdit(connectedAddress)}>Change</button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <label htmlFor="receiving-wallet">Receiving wallet</label>
+                  <div className={styles.walletRow}>
+                    <span className={styles.walletGlyph} aria-hidden="true"><Wallet size={12} /></span>
+                    <input id="receiving-wallet" className={styles.walletInput} placeholder="Solana wallet address" autoComplete="off"
+                      spellCheck={false} value={walletEdit ?? ""} onChange={(e) => setWalletEdit(e.target.value)} />
+                    {connectedAddress ? (
+                      <button type="button" className={styles.walletAction} onClick={() => setWalletEdit(null)}>Use connected</button>
+                    ) : (
+                      <button type="button" className={styles.walletAction} onClick={() => { setWalletEdit(null); openWalletModal(true); }}>Connect</button>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+            <div>
+              <label htmlFor="bill-amount">Amount &amp; currency</label>
+              <div className={styles.amountRow}>
+                <div className={styles.currency}>
+                  <select aria-label="Currency" value={currency} onChange={(e) => setCurrency(e.target.value as Currency)}>
+                    {CURRENCIES.map((code) => <option key={code}>{code}</option>)}
+                  </select>
+                  <ChevronDown size={14} aria-hidden="true" />
+                </div>
+                <input id="bill-amount" inputMode="decimal" placeholder="120.00" value={total} onChange={(e) => setTotal(e.target.value)} />
+              </div>
+              <div className={styles.estimate}>
+                {rate && totalAmount > 0
+                  ? <span>≈ {(collectAmount / rate).toFixed(2)} USDC to collect</span>
+                  : <span>{rateUnavailable ? "USDC estimate unavailable" : "Enter an amount to see the USDC estimate"}</span>}
+                {rate && <span className={styles.liveRate}><i aria-hidden="true" />{USE_MOCK ? "Demo rate" : "Live"}</span>}
+              </div>
+            </div>
+
+            <section className={styles.participants} aria-labelledby="participant-title">
+              <div className={styles.participantsHeader}>
+                <h2 id="participant-title">Who’s splitting?</h2>
+                <div className={styles.splitActions}>
+                  <div className={styles.segmented} role="group" aria-label="Split method">
+                    <button type="button" aria-pressed={equal} onClick={() => chooseSplitMode(true)}>Equal</button>
+                    <button type="button" aria-pressed={!equal} onClick={() => chooseSplitMode(false)}>Custom</button>
+                  </div>
+                  <button type="button" className={styles.include} aria-pressed={includeMe} onClick={() => setIncludeMe((value) => !value)}>
+                    <span aria-hidden="true">{includeMe ? <Check size={13} /> : <Plus size={13} />}</span>
+                    <span>{hostName.trim() ? `Include me (${hostName.trim()})` : "Include me"}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className={styles.people}>
+                {friends.map((friend, index) => {
+                  const label = `Friend ${index + 1}`;
+                  return (
+                    <div key={friend.id} className={styles.person}>
+                      <span className={styles.avatar} data-tone={friendTone(friend.id)} aria-hidden="true">{initials(friend.name, `F${index + 1}`)}</span>
+                      <input aria-label={`${label} name`} placeholder={label} maxLength={60} value={friend.name}
+                        onChange={(e) => updateFriend(friend.id, { name: e.target.value })} />
+                      <ShareValue equal={equal} label={label} amount={friend.amount} share={friendShares[index]}
+                        currency={currency} rate={rate} onChange={(amount) => updateFriend(friend.id, { amount })} />
+                      <button type="button" className={styles.remove} aria-label={`Remove ${friend.name.trim() || label}`}
+                        disabled={friends.length === 1} onClick={() => setFriends((list) => list.filter(({ id }) => id !== friend.id))}>
+                        <X size={15} />
+                      </button>
+                    </div>
+                  );
+                })}
+                {includeMe && (
+                  <div className={styles.person}>
+                    <span className={styles.avatar} data-tone="sage" aria-hidden="true">{initials(hostName, "Y")}</span>
+                    <div className={styles.ownName}>{hostName.trim() ? `${hostLabel} (You)` : hostLabel}</div>
+                    <ShareValue equal={equal} label="Your" amount={hostAmount} share={ownShare}
+                      currency={currency} rate={rate} onChange={setHostAmount} />
+                  </div>
+                )}
+              </div>
+
+              <button type="button" className={styles.add} disabled={friends.length >= 50} onClick={() => {
+                const id = nextFriendId.current++;
+                setFriends((list) => [...list, { id, name: "", amount: "" }]);
+              }}>
+                <Plus size={15} /> Add friend
               </button>
-            ))}
-          </div>
-        </div>
-        {names.map((n, i) => (
-          <div key={i} className="flex items-center gap-2">
-            <input className={inputCls} placeholder={`Friend ${i + 1}`} value={n}
-              onChange={(e) => setCount(names.map((x, j) => (j === i ? e.target.value : x)))} />
-            {equal ? (
-              <span className="w-24 shrink-0 text-right text-sm tabular-nums text-slate-600">{formatFiat(shares[i] ?? 0, currency)}</span>
-            ) : (
-              <input className={`${inputCls} w-28 shrink-0`} inputMode="decimal" placeholder="0.00" value={custom[i] ?? ""}
-                onChange={(e) => setCustom(custom.map((x, j) => (j === i ? e.target.value : x)))} />
-            )}
-            <button type="button" aria-label="Remove" disabled={names.length <= 1}
-              onClick={() => { setCount(names.filter((_, j) => j !== i)); setCustom(custom.filter((_, j) => j !== i)); }}
-              className="p-2 text-slate-400 hover:text-red-500 disabled:opacity-30"><X size={18} /></button>
-          </div>
-        ))}
-        <button type="button" onClick={() => setCount([...names, ""])}
-          className="flex items-center gap-1 text-sm font-medium text-indigo-600"><Plus size={16} /> Add friend</button>
-        {!equal && totalNum > 0 && (
-          <p className={`text-sm ${Math.abs(customSum - totalNum) > 0.009 ? "text-red-600" : "text-emerald-600"}`}>
-            {customSum.toFixed(2)} of {totalNum.toFixed(2)} {currency} assigned
-          </p>
-        )}
-      </Card>
+              {!equal && totalAmount > 0 && (
+                <p className={styles.assigned} data-balanced={customBalanced}>
+                  {money(assignedAmount, currency)} of {money(totalAmount, currency)} assigned
+                </p>
+              )}
+            </section>
+          </fieldset>
 
-      {error && <ErrorNote>{error}</ErrorNote>}
-      <Button type="submit" loading={busy} className="w-full">Create split bill</Button>
-    </form>
+          <div className={styles.submitArea}>
+            {error && <div role="alert"><ErrorNote>{error}</ErrorNote></div>}
+            <button type="submit" disabled={busy} className={styles.primary}>
+              {busy ? <Loader2 size={15} className="animate-spin" /> : currentLink?.copied ? <Check size={15} /> : <Link2 size={15} />}
+              {busy ? "Creating payment link…" : currentLink?.copied ? "Copy payment link again" : currentLink ? "Copy payment link" : "Create & copy payment link"}
+            </button>
+            {currentLink && (
+              <div className={styles.shareResult}>
+                <p role="status">{currentLink.copied ? "Payment link copied." : "Payment link created. Select the link below to copy it."}</p>
+                <input aria-label="Payment link" readOnly value={currentLink.url} onFocus={(e) => e.currentTarget.select()} onClick={(e) => e.currentTarget.select()} />
+                <Link href={`/bill/${currentLink.id}`}>Track payments</Link>
+              </div>
+            )}
+            <footer className={styles.attribution}>
+              <CoinGeckoBadge inline />
+              <span aria-hidden="true">·</span>
+              <span>USDC settlement on Solana</span>
+            </footer>
+          </div>
+        </form>
+      </section>
+      <BillPreview
+        title={title.trim() || "Nasi Lemak Dinner"}
+        hostName={hostName.trim()}
+        currency={currency}
+        wallet={isValidKey(walletAddress) ? shortAddress(walletAddress) : ""}
+        rate={rate}
+        rateUnavailable={rateUnavailable}
+        shares={previewShares}
+        friendAmount={previewFriends[0].amount}
+        example={exampleAmounts !== null}
+        equal={equal}
+        link={currentLink?.url}
+      />
+    </div>
+  );
+}
+
+function ShareValue({ equal, label, amount, share, currency, rate, onChange }: {
+  equal: boolean;
+  label: string;
+  amount: string;
+  share: number;
+  currency: Currency;
+  rate?: number;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className={styles.shareValue}>
+      {equal ? (
+        <span>{money(share, currency)}</span>
+      ) : (
+        <input aria-label={`${label} share in ${currency}`} inputMode="decimal" placeholder="0.00" value={amount} onChange={(e) => onChange(e.target.value)} />
+      )}
+      <small>{rate ? `≈ ${(share / rate).toFixed(2)} USDC` : "— USDC"}</small>
+    </div>
   );
 }

@@ -23,6 +23,11 @@ export function shortAddress(addr: string, n = 4): string {
   return addr.length <= n * 2 + 1 ? addr : `${addr.slice(0, n)}…${addr.slice(-n)}`;
 }
 
+export function paymentUrl(billId: string, origin: string): string {
+  const base = process.env.NEXT_PUBLIC_APP_URL?.trim() || origin;
+  return `${base.replace(/\/+$/, "")}/pay/${encodeURIComponent(billId)}`;
+}
+
 export function solscanTx(sig: string): string {
   return `https://solscan.io/tx/${sig}`;
 }

@@ -112,7 +112,7 @@ export default function PayView({ billId }: { billId: string }) {
         <dl className="space-y-2 rounded-xl bg-slate-50 p-4 text-left text-sm">
           <Row k="Bill" v={bill.title} />
           <Row k="Your share" v={formatFiat(me.shareFiatAmount, bill.fiatCurrency)} />
-          <Row k="Paid with" v={`${receipt.payment.paidTokenAmount} ${receipt.payment.paidTokenSymbol}`} />
+          <Row k="Paid with" v={[receipt.payment.paidTokenAmount, receipt.payment.paidTokenSymbol].filter(Boolean).join(" ")} />
         </dl>
         {!USE_MOCK && (
           <a href={solscanTx(receipt.payment.txSignature)} target="_blank" rel="noopener noreferrer"

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { Check, Copy } from "lucide-react";
+import { paymentUrl } from "@/lib/format";
 import { Button, Card } from "./ui";
 
 export default function ShareCard({ billId }: { billId: string }) {
@@ -10,9 +11,8 @@ export default function ShareCard({ billId }: { billId: string }) {
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    const base = process.env.NEXT_PUBLIC_APP_URL || window.location.origin;
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setUrl(`${base.replace(/\/$/, "")}/pay/${billId}`);
+    setUrl(paymentUrl(billId, window.location.origin));
   }, [billId]);
 
   async function copy() {

@@ -14,6 +14,7 @@ export type CreateBillInput = {
   hostWallet: string;
   fiatCurrency: Currency;
   totalFiatAmount: number;
+  splitMode: "EQUAL" | "CUSTOM";
   participants: { name: string; shareFiatAmount: number }[];
 };
 
