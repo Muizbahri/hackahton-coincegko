@@ -116,6 +116,7 @@ export async function POST(
           inputTokenMint,
           hostUsdcAta: transfer.hostUsdcAta,
           hostAtaCreatedInTx: transfer.hostAtaCreatedInTx,
+          lastValidBlockHeight: transfer.lastValidBlockHeight,
         },
         {
           status: 200,
@@ -179,6 +180,9 @@ export async function POST(
         inputTokenMint,
         hostUsdcAta: ataCheck.hostUsdcAta,
         hostAtaCreatedInTx: false,
+        ...(typeof swapTx.lastValidBlockHeight === "number"
+          ? { lastValidBlockHeight: swapTx.lastValidBlockHeight }
+          : {}),
       },
       {
         status: 200,

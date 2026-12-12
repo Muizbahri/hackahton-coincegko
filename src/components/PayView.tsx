@@ -141,16 +141,31 @@ export default function PayView({ billId }: { billId: string }) {
         const transaction = deserializeVersionedTx(txData.transactionBase64);
         signature = await sendTransaction(transaction, connection);
 
-        // 3. Wait for Solana confirmation before server-side RPC verification
-        const latest = await connection.getLatestBlockhash("confirmed");
-        await connection.confirmTransaction(
-          {
-            signature,
-            blockhash: latest.blockhash,
-            lastValidBlockHeight: latest.lastValidBlockHeight,
-          },
+        // 3. Wait for Solana confirmation using the transaction's actual blockhash & expiry height
+        const txBlockhash = transaction.message.recentBlockhash;
+        const confirmationStrategy =
+          txBlockhash &&
+          typeof txData.lastValidBlockHeight === "number" &&
+          Number.isFinite(txData.lastValidBlockHeight)
+            ? {
+                signature,
+                blockhash: txBlockhash,
+                lastValidBlockHeight: txData.lastValidBlockHeight,
+              }
+            : {
+                signature,
+                ...(await connection.getLatestBlockhash("confirmed")),
+              };
+
+        const confirmation = await connection.confirmTransaction(
+          confirmationStrategy,
           "confirmed",
         );
+        if (confirmation.value.err) {
+          throw new Error(
+            "The transaction failed on Solana. No share was marked paid — please try again.",
+          );
+        }
       }
 
       // 4. Verify on-chain USDC arrival on backend and mark participant PAID in PostgreSQL

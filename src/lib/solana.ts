@@ -469,6 +469,7 @@ export interface DirectUsdcTransferResult {
   transactionBase64: string;
   hostUsdcAta: string;
   hostAtaCreatedInTx: boolean;
+  lastValidBlockHeight: number;
 }
 
 /**
@@ -609,6 +610,7 @@ export async function buildDirectUsdcTransferTransaction(params: {
     transactionBase64,
     hostUsdcAta: hostUsdcAta.toBase58(),
     hostAtaCreatedInTx: !hostAtaExists,
+    lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
   };
 }
 

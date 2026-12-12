@@ -38,6 +38,9 @@ export function friendlyError(e: unknown): string {
   if (/reject|denied|cancel|user declined/i.test(msg)) {
     return "You cancelled the payment in your wallet.";
   }
+  if (/block height exceeded|expired/i.test(msg)) {
+    return "Your transaction expired before confirming on Solana. Please try again.";
+  }
   if (/insufficient/i.test(msg)) {
     return "Your balance isn't enough to cover this payment and network fees.";
   }

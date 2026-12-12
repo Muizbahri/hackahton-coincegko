@@ -359,7 +359,8 @@ Builds an unsigned Solana **`VersionedTransaction` (v0)** serialized as `transac
   "maxInputAmount": "0.038604",
   "inputTokenMint": "So11111111111111111111111111111111111111112",
   "hostUsdcAta": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
-  "hostAtaCreatedInTx": false
+  "hostAtaCreatedInTx": false,
+  "lastValidBlockHeight": 312456789
 }
 ```
 
@@ -480,16 +481,27 @@ export async function payParticipantShare(params: {
   // 3. Prompt user's wallet (Phantom, Solflare, etc.) to sign & send
   const txSignature = await wallet.sendTransaction(transaction, connection);
 
-  // 4. Wait for confirmation on Solana before calling /api/pay/verify
-  const latestBlockhash = await connection.getLatestBlockhash("confirmed");
-  await connection.confirmTransaction(
-    {
-      signature: txSignature,
-      blockhash: latestBlockhash.blockhash,
-      lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
-    },
+  // 4. Wait for confirmation on Solana using the transaction's actual blockhash & expiry height
+  const txBlockhash = transaction.message.recentBlockhash;
+  const confirmationStrategy =
+    txBlockhash && typeof txData.lastValidBlockHeight === "number"
+      ? {
+          signature: txSignature,
+          blockhash: txBlockhash,
+          lastValidBlockHeight: txData.lastValidBlockHeight,
+        }
+      : {
+          signature: txSignature,
+          ...(await connection.getLatestBlockhash("confirmed")),
+        };
+
+  const confirmation = await connection.confirmTransaction(
+    confirmationStrategy,
     "confirmed",
   );
+  if (confirmation.value.err) {
+    throw new Error("Transaction failed on Solana.");
+  }
 
   // 5. Ask backend to verify on-chain USDC arrival and mark participant PAID
   const verifyRes = await fetch("/api/pay/verify", {

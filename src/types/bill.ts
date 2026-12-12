@@ -195,6 +195,8 @@ export interface PayTransactionResponse {
   inputTokenMint: string;
   hostUsdcAta: string;
   hostAtaCreatedInTx: boolean;
+  /** Last valid block height paired with the compiled transaction's recentBlockhash. */
+  lastValidBlockHeight?: number;
 }
 
 export interface PayVerifyRequest {
